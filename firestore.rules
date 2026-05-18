@@ -1,0 +1,70 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    
+    function isAdmin() {
+      return isEmailVerified() && request.auth.token.email == "dejavualaa@gmail.com";
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Question Validation
+    function isValidQuestion(data) {
+      return data.keys().hasAll(['question', 'options', 'correctAnswer', 'lectureName', 'indexInLecture', 'createdAt'])
+        && data.keys().size() == 6
+        && data.question is string && data.question.size() > 0 && data.question.size() <= 4000
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 10
+        && data.correctAnswer is int && data.correctAnswer >= 0 && data.correctAnswer < data.options.size()
+        && data.lectureName is string && data.lectureName.size() > 0 && data.lectureName.size() <= 200
+        && data.indexInLecture is int && data.indexInLecture >= 0
+        && data.createdAt is timestamp;
+    }
+
+    match /questions/{questionId} {
+      allow read: if true;
+      
+      allow create: if isAdmin() 
+        && isValidId(questionId)
+        && isValidQuestion(incoming())
+        && incoming().createdAt == request.time;
+        
+      allow update: if isAdmin() 
+        && isValidQuestion(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action: Edit
+          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctAnswer', 'lectureName'])
+        );
+        
+      allow delete: if isAdmin();
+    }
+    
+    match /userProgress/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if request.auth != null && request.auth.uid == userId;
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "MCQ Bank",
+  "description": "An interactive MCQ platform for medical students to upload, solve, and save questions from text files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

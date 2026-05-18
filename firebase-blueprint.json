@@ -1,0 +1,37 @@
+{
+  "entities": {
+    "Question": {
+      "title": "Question",
+      "description": "An MCQ question belonging to a lecture.",
+      "type": "object",
+      "properties": {
+        "question": { "type": "string" },
+        "options": { "type": "array" },
+        "correctAnswer": { "type": "number" },
+        "lectureName": { "type": "string" },
+        "indexInLecture": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["question", "options", "correctAnswer", "lectureName", "indexInLecture", "createdAt"]
+    },
+    "UserProgress": {
+      "title": "UserProgress",
+      "description": "Tracks the user's selected answers and saved questions.",
+      "type": "object",
+      "properties": {
+        "savedQuestions": { "type": "array" },
+        "selectedAnswers": { "type": "object" }
+      }
+    }
+  },
+  "firestore": {
+    "/questions/{questionId}": {
+      "schema": "Question",
+      "description": "The main question bank accessible by everyone for reading."
+    },
+    "/userProgress/{userId}": {
+      "schema": "UserProgress",
+      "description": "A document tracking a user's progress and bookmarked questions. Document ID must match the user's Auth UID."
+    }
+  }
+}
