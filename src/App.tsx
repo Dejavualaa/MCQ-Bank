@@ -152,6 +152,28 @@ export default function App() {
   const [examCurrentIndex, setExamCurrentIndex] = useState(0);
   const [examTimeRemaining, setExamTimeRemaining] = useState<number | null>(null);
 
+  // PWA Install Prompt
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') {
+      setDeferredPrompt(null);
+    }
+  };
+
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
     if (isExamMode && examTimeRemaining !== null && examTimeRemaining > 0) {
@@ -1064,6 +1086,15 @@ export default function App() {
           <button className="p-2 border border-[var(--border-color)] rounded hover:bg-[var(--bg-color)] text-lg leading-none" onClick={toggleDarkMode}>
             🌗
           </button>
+
+          {deferredPrompt && (
+            <button 
+              onClick={handleInstallClick}
+              className="bg-[var(--accent-color)] text-white py-1.5 px-3 rounded text-sm hover:bg-[var(--accent-hover)] font-semibold flex items-center gap-2"
+            >
+              <Download size={16} /> Install App
+            </button>
+          )}
 
           <button className="border border-[var(--border-color)] py-1.5 px-3 rounded text-sm hover:bg-[var(--bg-color)] flex items-center gap-2" onClick={downloadWord}>
             💾 Word (Full)
