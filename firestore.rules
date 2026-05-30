@@ -33,10 +33,14 @@ service cloud.firestore {
 
     // Question Validation
     function isValidQuestion(data) {
-      return data.keys().hasAll(['question', 'options', 'correctAnswer', 'lectureName', 'indexInLecture', 'createdAt'])
-        && data.keys().size() == 6
+      let hasRequired = data.keys().hasAll(['question', 'options', 'correctAnswer', 'lectureName', 'indexInLecture', 'createdAt']);
+      let validKeys = data.keys().hasOnly(['question', 'options', 'correctAnswer', 'lectureName', 'indexInLecture', 'createdAt', 'source']);
+      let hasSource = data.keys().hasAny(['source']);
+      let sourceValid = hasSource ? (data.source is string && data.source.size() <= 200) : true;
+
+      return hasRequired && validKeys && sourceValid
         && data.question is string && data.question.size() > 0 && data.question.size() <= 4000
-        && data.options is list && data.options.size() >= 2 && data.options.size() <= 10
+        && data.options is list && data.options.size() >= 1 && data.options.size() <= 10
         && data.correctAnswer is int && data.correctAnswer >= 0 && data.correctAnswer < data.options.size()
         && data.lectureName is string && data.lectureName.size() > 0 && data.lectureName.size() <= 200
         && data.indexInLecture is int && data.indexInLecture >= 0
@@ -56,7 +60,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           // Action: Edit
-          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctAnswer', 'lectureName'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctAnswer', 'lectureName', 'source'])
         );
         
       allow delete: if isAdmin();
@@ -65,6 +69,16 @@ service cloud.firestore {
     match /userProgress/{userId} {
       allow read: if request.auth != null && request.auth.uid == userId;
       allow write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    match /appSettings/lectures {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /appSettings/global {
+      allow read: if true;
+      allow write: if isAdmin();
     }
   }
 }

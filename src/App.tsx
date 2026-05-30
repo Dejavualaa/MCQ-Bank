@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useRef, ChangeEvent, useMemo } from 'react';
+import React, { useState, useEffect, useRef, ChangeEvent, useMemo } from 'react';
 import { 
   BookOpen, Library, Upload, Trash2, Search, Moon, Sun, 
-  Download, Plus, Minus, Star, LogIn, LogOut
+  Download, Plus, Minus, Star, LogIn, LogOut, ChevronLeft, ChevronRight, ArrowLeft, ArrowRight, Edit3
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion, AnimatePresence, Reorder } from 'motion/react';
 import { 
   auth, db, signIn, signOut, handleFirestoreError, OperationType 
 } from './lib/firebase';
@@ -23,6 +23,7 @@ interface MCQ {
   options: string[];
   correctAnswer: number;
   lectureName: string;
+  source?: string;
   indexInLecture: number;
   createdAt?: any;
 }
@@ -35,31 +36,153 @@ export default function App() {
   });
   const [user, setUser] = useState<User | null>(null);
   const [isLibraryView, setIsLibraryView] = useState(false);
-  const [baseFontSize, setBaseFontSize] = useState(() => {
-    const saved = localStorage.getItem('myZoom');
-    return saved ? parseInt(saved) : 16;
-  });
   const [isDarkMode, setIsDarkMode] = useState(() => {
     const saved = localStorage.getItem('theme');
-    return saved === 'dark';
+    if (saved) return saved === 'dark';
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>(() => {
     const saved = localStorage.getItem('mySelectedAnswers');
     return saved ? JSON.parse(saved) : {};
   });
+  
+  const [highlights, setHighlights] = useState<Record<string, {start: number, end: number}[]>>(() => {
+    const saved = localStorage.getItem('myHighlightsV2');
+    return saved ? JSON.parse(saved) : {};
+  });
+
+  useEffect(() => {
+    localStorage.setItem('myHighlightsV2', JSON.stringify(highlights));
+  }, [highlights]);
+
+  const handleSelection = (id: string, e: React.MouseEvent<HTMLElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    
+    const element = e.currentTarget;
+    let start = 0;
+    let end = 0;
+    
+    if (selection.rangeCount > 0) {
+      const range = selection.getRangeAt(0);
+      const preCaretRange = range.cloneRange();
+      preCaretRange.selectNodeContents(element);
+      preCaretRange.setEnd(range.startContainer, range.startOffset);
+      start = preCaretRange.toString().length;
+      end = start + range.toString().length;
+    }
+    
+    if (end > start) {
+      setHighlights(prev => {
+        const current = prev[id] || [];
+        return { ...prev, [id]: [...current, { start, end }] };
+      });
+      selection.removeAllRanges(); // clear selection after capturing
+    }
+  };
+
+  const removeHighlight = (id: string, start: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setHighlights(prev => {
+      const current = prev[id] || [];
+      return { ...prev, [id]: current.filter(h => h.start !== start) };
+    });
+  };
+
+  const renderHighlightedText = (id: string, text: string) => {
+    const questionHighlights = highlights[id] || [];
+    if (questionHighlights.length === 0) return text;
+
+    const merged = [...questionHighlights].sort((a,b) => a.start - b.start).reduce((acc, curr) => {
+      if (acc.length === 0) return [curr];
+      const last = acc[acc.length - 1];
+      if (curr.start <= last.end) {
+        last.end = Math.max(last.end, curr.end);
+      } else {
+        acc.push(curr);
+      }
+      return acc;
+    }, [] as typeof questionHighlights);
+
+    const parts = [];
+    let currentIndex = 0;
+    
+    merged.forEach((h, i) => {
+      if (h.start > currentIndex) {
+        parts.push(<span key={`text-${i}`}>{text.substring(currentIndex, h.start)}</span>);
+      }
+      parts.push(
+        <span 
+          key={`mark-${i}`}
+          className="bg-yellow-200 dark:bg-yellow-800/80 cursor-pointer"
+          onClick={(e) => removeHighlight(id, h.start, e)}
+          title="Click to remove highlight"
+        >
+          {text.substring(h.start, h.end)}
+        </span>
+      );
+      currentIndex = h.end;
+    });
+    
+    if (currentIndex < text.length) {
+      parts.push(<span key={`text-end`}>{text.substring(currentIndex)}</span>);
+    }
+    
+    return <>{parts}</>;
+  };
+
   const [currentLecture, setCurrentLecture] = useState<string | null>(null);
+  const [currentSource, setCurrentSource] = useState<string | null>(null);
   const [isCloudLoaded, setIsCloudLoaded] = useState(false);
+  
+  // App Settings (Synced from Firestore)
+  const [lectureOrder, setLectureOrder] = useState<string[]>([]);
+  const [globalTheme, setGlobalTheme] = useState<'dark' | 'light' | null>(null);
   
   // Quiz Generator States
   const [quizQuestions, setQuizQuestions] = useState<MCQ[] | null>(null);
   const [showQuizModal, setShowQuizModal] = useState(false);
-  const [quizLectures, setQuizLectures] = useState<string[]>([]);
+  const [quizSources, setQuizSources] = useState<string[]>([]);
   const [quizCount, setQuizCount] = useState<number>(10);
+  const [showProgressModal, setShowProgressModal] = useState(false);
+  
+  // Pagination / Exam Mode
+  const [isExamMode, setIsExamMode] = useState(false);
+  const [examCurrentIndex, setExamCurrentIndex] = useState(0);
+  const [examTimeRemaining, setExamTimeRemaining] = useState<number | null>(null);
+
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval>;
+    if (isExamMode && examTimeRemaining !== null && examTimeRemaining > 0) {
+      interval = setInterval(() => {
+        setExamTimeRemaining(prev => {
+          if (prev === null || prev <= 1) {
+            clearInterval(interval);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return () => clearInterval(interval);
+  }, [isExamMode, examTimeRemaining]);
+
+  const formatTime = (seconds: number | null) => {
+    if (seconds === null) return "--:--";
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+    return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  };
   
   // Custom Modal States (replacing window.prompt/confirm/alert)
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [uploadLectureName, setUploadLectureName] = useState("");
+  const [uploadSourceName, setUploadSourceName] = useState("");
+  const [isFlashcardUpload, setIsFlashcardUpload] = useState(false);
+  const [expandedLectures, setExpandedLectures] = useState<Record<string, boolean>>({});
   const [editingQ, setEditingQ] = useState<MCQ | null>(null);
   const [editFormData, setEditFormData] = useState({ question: "", options: "", correctIdx: 0 });
   const [confirmState, setConfirmState] = useState<{message: string, action?: () => void} | null>(null);
@@ -93,31 +216,36 @@ export default function App() {
           options: data.options,
           correctAnswer: data.correctAnswer,
           lectureName: data.lectureName,
+          source: data.source || undefined,
           indexInLecture: data.indexInLecture || 0,
-          createdAt: data.createdAt // Keep reference for sorting
+          createdAt: data.createdAt
         });
       });
-      
-      // Sort client-side: 
-      // 1. By lecture name
-      // 2. By indexInLecture
-      // 3. By createdAt (to handle appends to same lecture)
-      qs.sort((a, b) => {
-        if (a.lectureName !== b.lectureName) {
-          return a.lectureName.localeCompare(b.lectureName);
-        }
-        if (a.indexInLecture !== b.indexInLecture) {
-          return a.indexInLecture - b.indexInLecture;
-        }
-        // Timestamp might be null for pending local writes
-        const timeA = (a as any).createdAt?.toMillis?.() || 0;
-        const timeB = (b as any).createdAt?.toMillis?.() || 0;
-        return timeA - timeB;
-      });
-
       setAllQuestions(qs);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'questions');
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Global App Settings Listener (Synchronizes order and theme)
+  useEffect(() => {
+    const unsubscribe = onSnapshot(doc(db, 'appSettings', 'global'), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data.order) setLectureOrder(data.order);
+        if (data.theme) {
+          setGlobalTheme(data.theme);
+          // Apply theme from cloud
+          const isDark = data.theme === 'dark';
+          setIsDarkMode(isDark);
+          if (isDark) {
+            document.body.setAttribute('data-theme', 'dark');
+          } else {
+            document.body.removeAttribute('data-theme');
+          }
+        }
+      }
     });
     return () => unsubscribe();
   }, []);
@@ -127,7 +255,6 @@ export default function App() {
     if (isDarkMode) {
       document.body.setAttribute('data-theme', 'dark');
     }
-    document.documentElement.style.setProperty('--base-font-size', `${baseFontSize}px`);
   }, []);
 
   // Load Cloud Data on Login
@@ -145,7 +272,10 @@ export default function App() {
         if (data.selectedAnswers) setSelectedAnswers(data.selectedAnswers);
       }
       setIsCloudLoaded(true);
-    }).catch(console.error);
+    }).catch(e => {
+      console.error("Failed to load cloud progress:", e);
+      if (!didCancel) setIsCloudLoaded(true);
+    });
     
     return () => { didCancel = true; };
   }, [user]);
@@ -165,15 +295,11 @@ export default function App() {
     }
   }, [selectedAnswers, user, isCloudLoaded]);
 
-  // Persistence for UI preferences
-  useEffect(() => {
-    localStorage.setItem('myZoom', baseFontSize.toString());
-    document.documentElement.style.setProperty('--base-font-size', `${baseFontSize}px`);
-  }, [baseFontSize]);
-
-  const toggleDarkMode = () => {
+  const toggleDarkMode = async () => {
     const nextValue = !isDarkMode;
     setIsDarkMode(nextValue);
+    const themeStr = nextValue ? 'dark' : 'light';
+    
     if (nextValue) {
       document.body.setAttribute('data-theme', 'dark');
       localStorage.setItem('theme', 'dark');
@@ -181,10 +307,14 @@ export default function App() {
       document.body.removeAttribute('data-theme');
       localStorage.setItem('theme', 'light');
     }
-  };
 
-  const changeZoom = (step: number) => {
-    setBaseFontSize(prev => Math.max(12, Math.min(24, prev + step)));
+    if (isAdmin) {
+      try {
+        await setDoc(doc(db, 'appSettings', 'global'), { theme: themeStr }, { merge: true });
+      } catch (e) {
+        console.error("Failed to sync theme:", e);
+      }
+    }
   };
 
   const deleteQuestion = (id: string) => {
@@ -217,8 +347,8 @@ export default function App() {
     
     // Enforce limits for options
     let opts = editFormData.options.split('\n').map(s => s.trim()).filter(s => s !== '');
-    if (opts.length < 2) {
-      setConfirmState({ message: "Must have at least two options." });
+    if (opts.length < 1) {
+      setConfirmState({ message: "Must have at least one option/answer." });
       return;
     }
     if (opts.length > 10) opts = opts.slice(0, 10);
@@ -245,7 +375,32 @@ export default function App() {
     }
   };
 
-  const parseText = (text: string, lectureName: string) => {
+  const parseFlashcards = (text: string, lectureName: string, sourceName?: string) => {
+    const parsed: any[] = [];
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    let count = 0;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const parts = line.split(';');
+      if (parts.length >= 2) {
+        const question = parts[0].trim();
+        const answer = parts.slice(1).join(';').trim();
+        if (question && answer) {
+          parsed.push({
+            question: question.substring(0, 4000),
+            options: [answer.substring(0, 4000)],
+            correctAnswer: 0,
+            lectureName: (lectureName || "Untitled Lecture").substring(0, 200),
+            source: (sourceName || "").substring(0, 200),
+            indexInLecture: count++
+          });
+        }
+      }
+    }
+    return parsed;
+  };
+
+  const parseText = (text: string, lectureName: string, sourceName?: string) => {
     const parsed: any[] = [];
     
     const normalizedText = text.replace(/\r\n/g, '\n');
@@ -304,6 +459,7 @@ export default function App() {
           options: finalOptions, 
           correctAnswer: correctIdx >= finalOptions.length ? 0 : (correctIdx < 0 ? 0 : correctIdx),
           lectureName: (lectureName || "Untitled Lecture").substring(0, 200),
+          source: (sourceName || "").substring(0, 200),
           indexInLecture: count++
         });
       }
@@ -318,7 +474,12 @@ export default function App() {
     if (!file) return;
 
     setPendingFile(file);
-    setUploadLectureName(file.name.replace(/\.[^/.]+$/, ""));
+    setIsFlashcardUpload(false);
+    // If uploadLectureName was already set (e.g. via direct lecture "plus" button), keep it.
+    // Otherwise, default to the filename.
+    if (!uploadLectureName) {
+      setUploadLectureName(file.name.replace(/\.[^/.]+$/, ""));
+    }
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -326,14 +487,19 @@ export default function App() {
     if (!pendingFile) return;
 
     const nameToUse = uploadLectureName.trim() || pendingFile.name.replace(/\.[^/.]+$/, "");
-    const exists = lectures.some(([name]) => name === nameToUse);
+    const sourceToUse = uploadSourceName.trim();
+    const exists = lectures.some((l) => l.name === nameToUse);
     
     const doUpload = () => {
       const reader = new FileReader();
       reader.onload = async (e) => {
         try {
           const text = e.target?.result as string;
-          const newQuestions = parseText(text, nameToUse);
+          
+          let newQuestions: any[] = [];
+          newQuestions = isFlashcardUpload 
+            ? parseFlashcards(text, nameToUse, sourceToUse)
+            : parseText(text, nameToUse, sourceToUse);
           
           if (newQuestions.length > 0) {
             // Firestore max batch size is 500. We use 400 to be safe.
@@ -434,19 +600,100 @@ export default function App() {
     });
   };
 
-  const lectures = useMemo(() => {
-    const source = isLibraryView ? savedLibrary : allQuestions;
-    const counts: Record<string, number> = {};
-    source.forEach(q => {
-      counts[q.lectureName] = (counts[q.lectureName] || 0) + 1;
+  const deleteSource = (lectureName: string, sourceName: string) => {
+    if (!isAdmin) return;
+    setConfirmState({
+      message: `Are you sure you want to delete ALL questions in "${lectureName}" source "${sourceName}"?`,
+      action: async () => {
+        setConfirmState(null);
+        try {
+          const questionsToDelete = allQuestions.filter(q => q.lectureName === lectureName && (q.source || 'Default') === sourceName);
+          const chunkSize = 400;
+          for (let i = 0; i < questionsToDelete.length; i += chunkSize) {
+            const chunk = questionsToDelete.slice(i, i + chunkSize);
+            const batch = writeBatch(db);
+            chunk.forEach(q => {
+              batch.delete(doc(db, 'questions', q.id));
+            });
+            await batch.commit();
+          }
+          if (currentLecture === lectureName && currentSource === sourceName) {
+             setCurrentSource(null);
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, `source:${lectureName}:${sourceName}`);
+        }
+      }
     });
-    return Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [allQuestions, savedLibrary, isLibraryView]);
+  };
+
+  const sortedAllQuestions = useMemo(() => {
+    return [...allQuestions].sort((a, b) => {
+      const nameA = (a.lectureName || 'Unknown').trim();
+      const nameB = (b.lectureName || 'Unknown').trim();
+      
+      if (nameA !== nameB) {
+        const idxA = lectureOrder.indexOf(nameA);
+        const idxB = lectureOrder.indexOf(nameB);
+        
+        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+        if (idxA !== -1) return -1;
+        if (idxB !== -1) return 1;
+        return nameA.localeCompare(nameB);
+      }
+      if (a.indexInLecture !== b.indexInLecture) {
+        return a.indexInLecture - b.indexInLecture;
+      }
+      const timeA = (a as any).createdAt?.toMillis?.() || 0;
+      const timeB = (b as any).createdAt?.toMillis?.() || 0;
+      return timeA - timeB;
+    });
+  }, [allQuestions, lectureOrder]);
+
+  const lectures = useMemo(() => {
+    const source = isLibraryView ? savedLibrary : sortedAllQuestions;
+    const lectureMap = new Map<string, { totalCount: number, sources: Record<string, number> }>();
+
+    source.forEach(q => {
+      const name = (q.lectureName || 'Unknown').trim();
+      const qSource = (q.source || 'Default').trim();
+      
+      if (!lectureMap.has(name)) {
+        lectureMap.set(name, { totalCount: 0, sources: {} });
+      }
+      const data = lectureMap.get(name)!;
+      data.totalCount++;
+      data.sources[qSource] = (data.sources[qSource] || 0) + 1;
+    });
+    
+    const entries = Array.from(lectureMap.entries()).map(([name, data]) => {
+      return {
+        name,
+        totalCount: data.totalCount,
+        sources: Object.entries(data.sources).map(([sourceName, count]) => ({ sourceName, count })).sort((a, b) => a.sourceName.localeCompare(b.sourceName))
+      };
+    });
+
+    return entries.sort((a, b) => {
+      const normalizedA = a.name;
+      const normalizedB = b.name;
+      const idxA = lectureOrder.indexOf(normalizedA);
+      const idxB = lectureOrder.indexOf(normalizedB);
+      
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return normalizedA.localeCompare(normalizedB);
+    });
+  }, [sortedAllQuestions, savedLibrary, isLibraryView, lectureOrder]);
 
   const filteredQuestions = useMemo(() => {
-    let source = quizQuestions ? quizQuestions : (isLibraryView ? savedLibrary : allQuestions);
+    let source = quizQuestions ? quizQuestions : (isLibraryView ? savedLibrary : sortedAllQuestions);
     if (!quizQuestions && currentLecture) {
-      source = source.filter(q => q.lectureName === currentLecture);
+      source = source.filter(q => (q.lectureName || 'Unknown').trim() === currentLecture);
+      if (currentSource) {
+        source = source.filter(q => (q.source || 'Default').trim() === currentSource);
+      }
     }
 
     if (!searchQuery.trim()) return source;
@@ -456,6 +703,42 @@ export default function App() {
       q.options.some(opt => opt.toLowerCase().includes(queryStr))
     );
   }, [allQuestions, savedLibrary, isLibraryView, searchQuery, currentLecture, quizQuestions]);
+
+  // Reset pagination index only when the active filter context changes
+  useEffect(() => {
+    setExamCurrentIndex(0);
+  }, [isLibraryView, searchQuery, currentLecture, currentSource, quizQuestions]);
+
+  // Update timer length when questions change or exam mode toggles
+  useEffect(() => {
+    if (isExamMode) {
+      setExamTimeRemaining(filteredQuestions.length * 60);
+    }
+  }, [filteredQuestions.length, isExamMode]);
+
+  const progressStats = useMemo(() => {
+    let solved = 0;
+    let correct = 0;
+    let wrong = 0;
+    const wrongQs: MCQ[] = [];
+
+    // Compute over all questions available in the current context
+    // If they want global stats, we use allQuestions. Let's use allQuestions for global stats.
+    allQuestions.forEach(q => {
+      const selected = selectedAnswers[q.id];
+      if (selected !== undefined) {
+        solved++;
+        if (selected === q.correctAnswer) {
+          correct++;
+        } else {
+          wrong++;
+          wrongQs.push(q);
+        }
+      }
+    });
+
+    return { solved, correct, wrong, wrongQs };
+  }, [allQuestions, selectedAnswers]);
 
   const triggerDownload = (content: string, filename: string) => {
     const blob = new Blob(['\ufeff', content], { type: 'application/msword' });
@@ -467,8 +750,16 @@ export default function App() {
     document.body.removeChild(link);
   };
 
-  const downloadWord = () => {
-    const qArray = isLibraryView ? savedLibrary : allQuestions;
+  const downloadWord = (specificLecture?: string | React.MouseEvent, specificSource?: string) => {
+    let qArray = filteredQuestions;
+    if (typeof specificLecture === 'string') {
+      const baseArray = isLibraryView ? savedLibrary : sortedAllQuestions;
+      qArray = baseArray.filter(q => q.lectureName === specificLecture);
+      if (typeof specificSource === 'string') {
+        qArray = qArray.filter(q => (q.source || 'Default') === specificSource);
+      }
+    }
+    
     if (qArray.length === 0) {
       setConfirmState({ message: "No questions to download!" });
       return;
@@ -494,8 +785,17 @@ export default function App() {
         </head><body>
     `;
 
+    const sortedLectures = Object.entries(groupedQs).sort((a, b) => {
+      const idxA = lectureOrder.indexOf(a[0]);
+      const idxB = lectureOrder.indexOf(b[0]);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a[0].localeCompare(b[0]);
+    });
+
     let qNum = 1;
-    Object.entries(groupedQs).forEach(([lectureName, questions]) => {
+    (sortedLectures as [string, MCQ[]][]).forEach(([lectureName, questions]) => {
       content += `<div class="lecture-title">${lectureName}</div>`;
       questions.forEach(q => {
         content += `<div class="question">${qNum}. ${q.question.replace(/\n/g, '<br>')}</div>`;
@@ -510,11 +810,17 @@ export default function App() {
     });
 
     content += "</body></html>";
-    triggerDownload(content, (isLibraryView ? 'Saved_Library' : 'My_Exam') + '.doc');
+    const filename = typeof specificLecture === 'string' ? specificLecture.replace(/[^a-z0-9]/gi, '_') : (isLibraryView ? 'Saved_Library' : 'My_Exam');
+    triggerDownload(content, filename + '.doc');
   };
 
-  const downloadRapidNotes = () => {
-    const qArray = isLibraryView ? savedLibrary : allQuestions;
+  const downloadRapidNotes = (specificLecture?: string | React.MouseEvent) => {
+    let qArray = filteredQuestions;
+    if (typeof specificLecture === 'string') {
+      const baseArray = isLibraryView ? savedLibrary : sortedAllQuestions;
+      qArray = baseArray.filter(q => q.lectureName === specificLecture);
+    }
+    
     if (qArray.length === 0) {
       setConfirmState({ message: "No questions to process!" });
       return;
@@ -542,8 +848,17 @@ export default function App() {
         <hr>
     `;
 
+    const sortedLectures = Object.entries(groupedQs).sort((a, b) => {
+      const idxA = lectureOrder.indexOf(a[0]);
+      const idxB = lectureOrder.indexOf(b[0]);
+      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return a[0].localeCompare(b[0]);
+    });
+
     let qNum = 1;
-    Object.entries(groupedQs).forEach(([lectureName, questions]) => {
+    (sortedLectures as [string, MCQ[]][]).forEach(([lectureName, questions]) => {
       content += `<div class="lecture-title">${lectureName}</div>`;
       questions.forEach(q => {
         const correctAnswerText = q.options[q.correctAnswer];
@@ -558,63 +873,103 @@ export default function App() {
     });
 
     content += "</body></html>";
-    triggerDownload(content, 'Rapid_Review_Notes.doc');
+    const filename = typeof specificLecture === 'string' ? specificLecture.replace(/[^a-z0-9]/gi, '_') + '_Notes' : 'Rapid_Review_Notes';
+    triggerDownload(content, filename + '.doc');
   };
 
-  const renderCard = (mcq: MCQ) => {
+  const renderCard = (mcq: MCQ, index?: number, arr?: MCQ[]) => {
     const selectedIdx = selectedAnswers[mcq.id];
     const isAnswered = selectedIdx !== undefined;
     const isSaved = savedLibrary.some(q => q.id === mcq.id);
 
+    // Standard Layout Card Styles
+    const cardWrapperClass = `bg-[var(--card-bg)] border border-[var(--border-color)] rounded-xl p-6 shadow-sm hover:shadow-md relative group transition-shadow ${isExamMode ? 'mb-1' : 'mb-6'}`;
+    const qTextClass = "text-lg md:text-xl font-medium leading-relaxed tracking-tight text-[var(--text-color)]";
+
+    const getOptionClass = (isCorrect: boolean, isSelected: boolean, showAsFlashcard: boolean) => {
+      let base = "flex items-center cursor-pointer transition-all gap-3 p-4 border border-[var(--border-color)] rounded-lg mt-3 ";
+      
+      if (showAsFlashcard && !isAnswered) {
+        base += "justify-center items-center font-bold text-[var(--accent-color)] ";
+      }
+
+      let statusClass = "hover:border-[var(--accent-color)] hover:bg-[var(--bg-color)] text-[var(--text-color)] ";
+      if (isAnswered) {
+        if (isCorrect) statusClass = "bg-[var(--correct-bg)] border-[var(--correct-border)] text-[var(--correct-text)] ring-1 ring-[var(--correct-border)] ";
+        else if (isSelected) statusClass = "bg-[var(--incorrect-bg)] border-[var(--incorrect-border)] text-[var(--incorrect-text)] opacity-80 ";
+        else statusClass = "opacity-50 border-[var(--border-color)] ";
+      }
+      return base + statusClass;
+    };
+
+    const letterClass = "inline-flex items-center justify-center font-bold bg-[var(--bg-color)] text-[var(--text-color)] border border-[var(--border-color)] shadow-sm shrink-0 w-8 h-8 rounded-md mr-3 text-sm";
+    const optTextClass = "leading-snug text-base";
+
     return (
-      <div key={mcq.id} className="bg-[var(--card-bg)] border border-[var(--border-color)] rounded-lg p-6 mb-5 relative group">
-        <div className="flex justify-between items-start mb-4">
-          <div className="font-semibold whitespace-pre-wrap w-[90%] text-[var(--text-color)]">
-            {mcq.question}
+      <div key={mcq.id} className={cardWrapperClass}>
+        <div className="flex justify-between items-start mb-6">
+          <div className="whitespace-pre-wrap flex-1 pr-4">
+            <h3 
+              className={qTextClass}
+              onMouseUp={(e) => handleSelection(mcq.id, e)}
+              title="Select text to highlight"
+            >
+              {renderHighlightedText(mcq.id, mcq.question)}
+            </h3>
+            <div className="mt-4 text-xs font-medium text-[var(--text-muted)] flex items-center gap-2">
+              <span className="bg-[var(--bg-color)] px-2 py-1 rounded bg-opacity-50 border border-[var(--border-color)]">{mcq.lectureName}</span>
+              {mcq.source && mcq.source !== 'Default' && (
+                <span className="bg-[var(--bg-color)] px-2 py-1 rounded bg-opacity-50 border border-[var(--border-color)]">{mcq.source}</span>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            {isAdmin && (
-              <div className="flex gap-1 mr-2 bg-[var(--bg-color)] p-1 rounded border border-[var(--border-color)]">
+          <div className="flex items-center gap-2 shrink-0 h-8">
+            {isAdmin && !isExamMode && (
+              <div className={`flex gap-0.5 mr-2 bg-[var(--bg-color)] p-0.5 border border-[var(--border-color)] rounded-md opacity-60 hover:opacity-100 transition-opacity`}>
                 <button 
                   onClick={() => editQuestionInit(mcq)}
-                  className="p-1 hover:bg-[var(--accent-color)] hover:text-white rounded transition-colors text-xs flex items-center gap-1"
+                  className={`hover:bg-[var(--accent-color)] hover:text-white transition-colors flex items-center gap-1 p-1 px-2 rounded-sm text-[10px] uppercase font-bold tracking-wider`}
                   title="Edit Question"
                 >
                   <Plus size={12} /> Edit
                 </button>
                 <button 
                   onClick={() => deleteQuestion(mcq.id)}
-                  className="p-1 hover:bg-red-500 hover:text-white rounded transition-colors text-xs flex items-center gap-1 text-red-500"
+                  className={`hover:bg-red-500 hover:text-white transition-colors flex items-center justify-center text-red-500 w-6 p-1 rounded-sm`}
                   title="Delete Question"
                 >
                   <Trash2 size={12} />
                 </button>
               </div>
             )}
+            {isAdmin && (
+              <button
+                onClick={() => editQuestionInit(mcq)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-color)] transition-colors flex items-center justify-center p-1"
+                title="Edit Question"
+              >
+                <Edit3 size={18} />
+              </button>
+            )}
             <button 
               onClick={() => toggleBookmark(mcq)}
-              className={`border-none bg-none text-2xl cursor-pointer transition-colors leading-none ${isSaved ? 'text-[#f59e0b]' : 'text-[var(--text-muted)]'}`}
+              className={`border-none bg-none cursor-pointer transition-transform hover:scale-110 leading-none text-2xl flex items-center justify-center p-1 ${isSaved ? 'text-[#f59e0b]' : 'text-[var(--text-muted)]'}`}
             >
               {isSaved ? '★' : '☆'}
             </button>
           </div>
         </div>
 
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-3 mt-2">
           {mcq.options.map((opt, idx) => {
             const isCorrect = idx === mcq.correctAnswer;
             const isSelected = idx === selectedIdx;
+            const showAsFlashcard = mcq.options.length === 1;
             
-            let statusClass = "";
-            if (isAnswered) {
-              if (isCorrect) statusClass = "bg-[var(--correct-bg)] border-[var(--correct-border)] text-[var(--correct-text)]";
-              else if (isSelected) statusClass = "bg-[var(--incorrect-bg)] border-[var(--incorrect-border)] text-[var(--incorrect-text)]";
-            }
-
             return (
               <label 
                 key={idx}
-                className={`flex items-start gap-0 p-3 border border-[var(--border-color)] rounded-md cursor-pointer transition-all hover:bg-[var(--bg-color)] ${statusClass}`}
+                className={getOptionClass(isCorrect, isSelected, showAsFlashcard)}
               >
                 <input 
                   type="radio" 
@@ -624,11 +979,13 @@ export default function App() {
                   checked={isSelected}
                   onChange={() => setSelectedAnswers(prev => ({ ...prev, [mcq.id]: idx }))}
                 />
-                <span className="flex-grow">
-                  <span className={`inline-flex items-center justify-center rounded-sm font-semibold mr-3`}>
-                    {letters[idx]}
-                  </span>
-                  {opt}
+                <span className={showAsFlashcard && !isAnswered ? "" : "flex-grow flex items-center"}>
+                  {!showAsFlashcard && (
+                    <span className={letterClass}>
+                      {letters[idx]}
+                    </span>
+                  )}
+                  <span className={optTextClass}>{showAsFlashcard && !isAnswered ? "Show Answer" : opt}</span>
                 </span>
               </label>
             );
@@ -641,6 +998,7 @@ export default function App() {
   return (
     <div className="min-h-screen">
       {/* Navigation */}
+      {!isExamMode && (
       <nav className="bg-[var(--nav-bg)] border-b border-[var(--border-color)] p-2.5 px-5 flex flex-wrap justify-between items-center sticky top-0 z-50 gap-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="text-xl font-bold mr-2.5 flex items-center gap-2 text-[var(--accent-color)]">
@@ -652,18 +1010,14 @@ export default function App() {
             <>
               <button 
                 className="bg-[var(--accent-color)] text-white border-none py-1.5 px-3 rounded hover:bg-[var(--accent-hover)] transition-colors flex items-center gap-2 text-sm font-semibold"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  setUploadLectureName(""); // Clear any pre-filled name
+                  fileInputRef.current?.click();
+                }}
               >
                 📁 Upload Qs
               </button>
               <input type="file" ref={fileInputRef} className="hidden" accept=".txt" onChange={handleFileUpload} />
-              
-              <button 
-                className="border border-[var(--border-color)] py-1.5 px-3 rounded text-sm hover:bg-[var(--bg-color)] transition-colors"
-                onClick={clearExam}
-              >
-                🗑 Clear Qs
-              </button>
             </>
           )}
 
@@ -681,11 +1035,20 @@ export default function App() {
           <button 
             className="border border-[var(--border-color)] py-1.5 px-3 rounded text-sm hover:bg-[var(--bg-color)] transition-colors flex items-center gap-1"
             onClick={() => {
-              setQuizLectures(lectures.map(l => l[0]));
+              const all: string[] = [];
+              lectures.forEach(l => l.sources.forEach(s => all.push(`${l.name}:::${s.sourceName}`)));
+              setQuizSources(all);
               setShowQuizModal(true);
             }}
           >
             🎲 Random Quiz
+          </button>
+          
+          <button 
+            className="border border-[var(--border-color)] py-1.5 px-3 rounded text-sm hover:bg-[var(--bg-color)] transition-colors flex items-center gap-1"
+            onClick={() => setShowProgressModal(true)}
+          >
+            📈 Progress
           </button>
         </div>
 
@@ -698,11 +1061,6 @@ export default function App() {
             onChange={(e) => setSearchQuery(e.target.value)}
           />
           
-          <div className="flex items-center">
-            <button className="border border-[var(--border-color)] p-1.5 px-3 rounded-l hover:bg-[var(--bg-color)] text-sm" onClick={() => changeZoom(-1)}>A-</button>
-            <button className="border border-[var(--border-color)] p-1.5 px-3 border-l-0 rounded-r hover:bg-[var(--bg-color)] text-sm" onClick={() => changeZoom(1)}>A+</button>
-          </div>
-
           <button className="p-2 border border-[var(--border-color)] rounded hover:bg-[var(--bg-color)] text-lg leading-none" onClick={toggleDarkMode}>
             🌗
           </button>
@@ -735,51 +1093,170 @@ export default function App() {
           )}
         </div>
       </nav>
+      )}
 
-      <div className="flex min-h-[calc(100vh-64px)]">
-        <aside className="w-64 bg-[var(--nav-bg)] border-r border-[var(--border-color)] shrink-0 hidden md:block overflow-y-auto max-h-[calc(100vh-64px)] sticky top-[64px]">
-          <div className="p-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-4">
-              Lectures
-            </h3>
+      <div className={`flex ${isExamMode ? 'min-h-screen bg-[var(--bg-color)]' : 'min-h-[calc(100vh-64px)]'}`}>
+        {!isExamMode && (
+          <aside className="w-64 bg-[var(--nav-bg)] border-r border-[var(--border-color)] shrink-0 hidden md:block overflow-y-auto max-h-[calc(100vh-64px)] sticky top-[64px]">
+            <div className="p-4">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)] mb-4">
+                Lectures
+              </h3>
             <div className="flex flex-col gap-1">
               <button 
                 onClick={() => { setCurrentLecture(null); setQuizQuestions(null); }}
-                className={`text-left px-3 py-2 rounded-md transition-colors text-sm font-medium flex justify-between items-center ${!currentLecture && !quizQuestions ? 'bg-[var(--accent-color)] text-white' : 'hover:bg-[var(--bg-color)]'}`}
+                className={`text-left px-3 py-2 rounded-md transition-colors text-sm font-medium flex justify-between items-center mb-1 ${!currentLecture && !quizQuestions ? 'bg-[var(--accent-color)] text-white' : 'hover:bg-[var(--bg-color)]'}`}
               >
                 <span>Full Bank</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded ${!currentLecture && !quizQuestions ? 'bg-white/20' : 'bg-[var(--bg-color)] text-[var(--text-muted)]'}`}>
                   {isLibraryView ? savedLibrary.length : allQuestions.length}
                 </span>
               </button>
+
+              <Reorder.Group 
+                axis="y" 
+                values={lectures.map(l => l.name)} 
+                onReorder={async (newNames) => {
+                  if (!isAdmin) return;
+                  setLectureOrder(newNames);
+                  try {
+                    await setDoc(doc(db, 'appSettings', 'global'), { order: newNames }, { merge: true });
+                  } catch (e) {
+                    console.error("Failed to save order:", e);
+                  }
+                }}
+                className="flex flex-col gap-1"
+              >
               
-              {lectures.map(([name, count]) => (
-                <div key={name} className="group relative">
-                  <button 
-                    onClick={() => { setCurrentLecture(name); setQuizQuestions(null); setIsLibraryView(false); }}
-                    className={`w-full text-left px-3 py-2 rounded-md transition-colors text-sm font-medium flex justify-between items-center ${currentLecture === name && !quizQuestions ? 'bg-[var(--accent-color)] text-white' : 'hover:bg-[var(--bg-color)]'}`}
-                  >
-                    <span className="truncate mr-2">{name}</span>
-                    <span className={`text-[10px] px-1.5 py-0.5 rounded ${currentLecture === name && !quizQuestions ? 'bg-white/20' : 'bg-[var(--bg-color)] text-[var(--text-muted)]'}`}>
-                      {count}
-                    </span>
-                  </button>
-                  {isAdmin && (
+              {lectures.map((l) => (
+                <Reorder.Item 
+                  key={l.name} 
+                  value={l.name}
+                  dragListener={isAdmin}
+                  className="group relative flex flex-col"
+                >
+                  <div className="flex items-center w-full">
+                    {l.sources.length > 0 && l.sources[0].sourceName !== 'Default' ? (
+                      <button 
+                        onClick={(e) => { e.stopPropagation(); setExpandedLectures(prev => ({...prev, [l.name]: !prev[l.name]})); }}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        className="p-1 mr-1 text-[var(--text-muted)] hover:text-[var(--text-color)] flex-shrink-0"
+                      >
+                        {expandedLectures[l.name] ? <Minus size={14} /> : <Plus size={14} />}
+                      </button>
+                    ) : <div className="w-6 flex-shrink-0"></div>}
+                    <button 
+                      onClick={(e) => { 
+                        e.stopPropagation();
+                        setCurrentLecture(l.name); 
+                        setCurrentSource(null); 
+                        setQuizQuestions(null); 
+                        setIsLibraryView(false); 
+                        setExamCurrentIndex(0);
+                      }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className={`flex-1 text-left py-2 pr-3 rounded-md transition-colors text-sm font-medium flex justify-between items-center ${isAdmin ? 'cursor-grab active:cursor-grabbing' : ''} ${currentLecture === l.name && !currentSource && !quizQuestions ? 'bg-[var(--accent-color)] text-white px-2 -ml-2' : 'hover:bg-[var(--bg-color)]'}`}
+                    >
+                      <span className="truncate mr-2 pointer-events-none">{l.name}</span>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded pointer-events-none ${currentLecture === l.name && !currentSource && !quizQuestions ? 'bg-white/20' : 'bg-[var(--bg-color)] text-[var(--text-muted)]'}`}>
+                        {l.totalCount}
+                      </span>
+                    </button>
+                  </div>
+                  
+                  {expandedLectures[l.name] && l.sources.length > 0 && l.sources[0].sourceName !== 'Default' && (
+                    <div className="ml-6 flex flex-col gap-1 mt-1 border-l-2 border-[var(--border-color)] pl-2">
+                      {l.sources.map(src => (
+                        <div key={`${l.name}::${src.sourceName}`} className="group/src relative flex">
+                          <button
+                            onClick={(e) => { 
+                              e.stopPropagation();
+                              setCurrentLecture(l.name); 
+                              setCurrentSource(src.sourceName); 
+                              setQuizQuestions(null); 
+                              setIsLibraryView(false); 
+                              setExamCurrentIndex(0);
+                            }}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className={`flex-1 text-left px-2 py-1 rounded-md transition-colors text-xs flex justify-between items-center ${currentLecture === l.name && currentSource === src.sourceName && !quizQuestions ? 'bg-[var(--accent-color)] text-white' : 'hover:bg-[var(--bg-color)] text-[var(--text-color)]'}`}
+                          >
+                            <span className="truncate mr-2 pointer-events-none">{src.sourceName}</span>
+                            <span className={`text-[9px] px-1 py-0.5 rounded pointer-events-none ${currentLecture === l.name && currentSource === src.sourceName && !quizQuestions ? 'bg-white/20' : 'bg-[var(--border-color)] text-[var(--text-muted)]'}`}>
+                              {src.count}
+                            </span>
+                          </button>
+                          <div className="absolute right-[0px] top-0 opacity-0 group-hover/src:opacity-100 flex gap-0.5 items-center bg-[var(--nav-bg)] rounded h-full">
+                            <button 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                downloadWord(l.name, src.sourceName);
+                              }}
+                              className="p-0.5 px-1 text-blue-500 hover:bg-blue-50 rounded transition-colors h-full flex items-center"
+                              title="Download Source"
+                            >
+                              <Download size={12} />
+                            </button>
+                            {isAdmin && (
+                              <button 
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteSource(l.name, src.sourceName);
+                                }}
+                                className="p-0.5 px-1 text-red-500 hover:bg-red-50 rounded transition-colors h-full flex items-center"
+                                title="Delete Source"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="absolute right-[-10px] top-2 opacity-0 group-hover:opacity-100 flex gap-0.5 items-center mr-1 bg-[var(--nav-bg)] rounded">
                     <button 
                       onClick={(e) => {
                         e.stopPropagation();
-                        deleteLecture(name);
+                        downloadWord(l.name);
                       }}
-                      className="absolute right-[-8px] top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 p-1 text-red-500 hover:bg-red-50 rounded transition-opacity"
-                      title="Delete Lecture"
+                      className="p-0.5 text-blue-500 hover:bg-blue-50 rounded transition-colors"
+                      title="Download Lecture"
                     >
-                      <Trash2 size={14} />
+                      <Download size={14} />
                     </button>
-                  )}
-                </div>
+                    {isAdmin && (
+                      <>
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setUploadLectureName(l.name);
+                            setUploadSourceName("");
+                            fileInputRef.current?.click();
+                          }}
+                          className="p-0.5 text-[var(--accent-color)] hover:bg-[var(--bg-color)] rounded transition-colors"
+                          title="Add more questions"
+                        >
+                          <Plus size={14} />
+                        </button>
+                        <button 
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteLecture(l.name);
+                          }}
+                          className="p-0.5 text-red-500 hover:bg-red-50 rounded transition-colors"
+                          title="Delete Lecture"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </Reorder.Item>
               ))}
+            </Reorder.Group>
 
-              {lectures.length === 0 && (
+            {lectures.length === 0 && (
                 <p className="text-xs text-[var(--text-muted)] italic px-3 py-2">No lectures found.</p>
               )}
 
@@ -796,9 +1273,10 @@ export default function App() {
             </div>
           </div>
         </aside>
+        )}
 
-        <main className="flex-grow p-5 py-5 pb-20 max-w-[1000px]">
-          <h2 className="text-2xl font-bold mb-5 border-b-2 border-[var(--border-color)] pb-2.5 flex items-center gap-3">
+        <main className={`flex-grow p-4 md:p-6 pb-20 w-full mx-auto max-w-[1400px]`}>
+          <h2 className={`text-2xl font-bold mb-5 border-b-2 border-[var(--border-color)] pb-2.5 flex items-center gap-3 ${isExamMode ? 'hidden' : ''}`}>
             {quizQuestions ? "🎲 Random Quiz" : (isLibraryView ? "Saved Library" : "Main Question Bank")}
             {currentLecture && !quizQuestions && (
               <span className="text-sm font-normal text-[var(--text-muted)] bg-[var(--bg-color)] px-2 py-0.5 rounded">
@@ -809,7 +1287,107 @@ export default function App() {
 
           <div className="flex flex-col gap-0">
             {filteredQuestions.length > 0 ? (
-              filteredQuestions.map(renderCard)
+              isExamMode ? (
+                <div className="flex flex-col gap-6 w-full">
+                  <div className="flex flex-col gap-4 w-full">
+                    <div className="flex justify-between items-center -mb-2">
+                      <button 
+                        onClick={() => setExamCurrentIndex(p => Math.max(0, p - 1))}
+                        disabled={examCurrentIndex === 0}
+                        className="p-2 border border-[var(--border-color)] rounded-lg shadow-sm hover:bg-[var(--bg-color)] hover:border-[var(--accent-color)] transition-all disabled:opacity-30 disabled:cursor-not-allowed text-[var(--accent-color)] bg-[var(--card-bg)]"
+                        title="Previous Question"
+                      >
+                        <ArrowLeft size={24} />
+                      </button>
+
+                      <div className="flex items-center gap-3 text-sm font-semibold bg-[var(--card-bg)] px-4 py-2 rounded-xl shadow-sm border border-[var(--border-color)]">
+                        <span className="text-[var(--accent-color)] flex items-center">
+                          {examCurrentIndex + 1} / {filteredQuestions.length}
+                        </span>
+                        <div className="w-px h-4 bg-[var(--border-color)]"></div>
+                        <span className={`font-mono flex items-center gap-2 ${examTimeRemaining !== null && examTimeRemaining < 60 ? 'text-red-500 animate-pulse' : 'text-[var(--text-color)]'}`}>
+                          🕒 {formatTime(examTimeRemaining)}
+                        </span>
+                        <div className="w-px h-4 bg-[var(--border-color)]"></div>
+                        <button 
+                          onClick={() => setIsExamMode(false)}
+                          className="text-xs text-[var(--text-muted)] hover:text-[var(--text-color)] transition-colors"
+                        >
+                          Exit 
+                        </button>
+                      </div>
+
+                      {examCurrentIndex < filteredQuestions.length - 1 ? (
+                        <button 
+                          onClick={() => setExamCurrentIndex(p => Math.min(filteredQuestions.length - 1, p + 1))}
+                          className="p-2 bg-[var(--accent-color)] text-white shadow-sm rounded-lg hover:bg-[var(--accent-hover)] transition-all hover:shadow"
+                          title="Next Question"
+                        >
+                          <ArrowRight size={24} />
+                        </button>
+                      ) : (
+                        <button 
+                          onClick={() => {
+                            setExamCurrentIndex(0);
+                            setIsExamMode(false);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }}
+                          className="px-5 py-2 bg-green-600 text-white shadow-sm rounded-lg hover:bg-green-700 transition-all font-medium text-sm hover:shadow"
+                        >
+                          Finish
+                        </button>
+                      )}
+                    </div>
+
+                    {renderCard(filteredQuestions[Math.min(examCurrentIndex, filteredQuestions.length - 1)], Math.min(examCurrentIndex, filteredQuestions.length - 1), filteredQuestions)}
+                  </div>
+
+                  <div className="w-full flex flex-wrap gap-1.5 p-3 border border-[var(--border-color)] bg-[var(--card-bg)] rounded-xl shadow-sm content-start">
+                    {filteredQuestions.map((q, idx) => {
+                      const isCorrect = selectedAnswers[q.id] === q.correctAnswer;
+                      const isAnswered = selectedAnswers[q.id] !== undefined;
+                      const isCurrent = idx === Math.min(examCurrentIndex, filteredQuestions.length - 1);
+                      
+                      let badgeClass = "w-8 h-8 rounded shrink-0 flex items-center justify-center font-medium text-xs cursor-pointer transition-all ";
+                      if (isCurrent) {
+                        badgeClass += "ring-2 ring-[var(--accent-color)] ring-offset-2 ring-offset-[var(--bg-color)] ";
+                      }
+                      
+                      if (!isAnswered) {
+                        badgeClass += "bg-[var(--bg-color)] border border-[var(--border-color)] text-[var(--text-color)] hover:border-[var(--accent-color)]";
+                      } else if (isCorrect) {
+                        badgeClass += "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300 border border-green-300 dark:border-green-800";
+                      } else {
+                        badgeClass += "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300 border border-red-300 dark:border-red-800";
+                      }
+
+                      return (
+                        <button
+                          key={q.id}
+                          onClick={() => setExamCurrentIndex(idx)}
+                          className={badgeClass}
+                          title={`Question ${idx + 1}`}
+                        >
+                          {idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex justify-between items-center text-sm font-semibold text-[var(--text-color)] mb-4 border border-[var(--border-color)] bg-[var(--bg-color)] p-2 rounded-lg">
+                    <span>Scroll Mode • {filteredQuestions.length} Questions</span>
+                    <button 
+                      onClick={() => setIsExamMode(true)}
+                      className="px-2 py-1 text-xs border border-[var(--border-color)] rounded hover:bg-[var(--border-color)] transition-colors"
+                    >
+                      Enter Focus Mode
+                    </button>
+                  </div>
+                  {filteredQuestions.map(renderCard)}
+                </>
+              )
             ) : (
               <div className="text-center py-24 text-[var(--text-muted)]">
                 <h3 className="text-xl font-semibold mb-2">No questions found.</h3>
@@ -829,14 +1407,30 @@ export default function App() {
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4 text-[var(--text-color)]">
           <div className="bg-[var(--card-bg)] rounded-xl shadow-xl p-6 max-w-sm w-full border border-[var(--border-color)]">
             <h3 className="text-xl font-bold mb-4">Upload Questions</h3>
-            <p className="text-sm text-[var(--text-muted)] mb-4">You selected <b>{pendingFile.name}</b>. Enter a name for this lecture/test:</p>
+            <p className="text-sm text-[var(--text-muted)] mb-4">You selected <b>{pendingFile.name}</b>. Enter a name for this lecture:</p>
             <input 
               type="text" 
-              className="w-full border border-[var(--border-color)] bg-[var(--bg-color)] text-[var(--text-color)] p-2 rounded mb-6 outline-none focus:border-[var(--accent-color)]" 
+              className="w-full border border-[var(--border-color)] bg-[var(--bg-color)] text-[var(--text-color)] p-2 rounded mb-4 outline-none focus:border-[var(--accent-color)]" 
               value={uploadLectureName} 
               onChange={e => setUploadLectureName(e.target.value)} 
               autoFocus
             />
+            <p className="text-sm text-[var(--text-muted)] mb-2">Enter a source name (Optional):</p>
+            <input 
+              type="text" 
+              placeholder="e.g. Past Papers, Book A"
+              className="w-full border border-[var(--border-color)] bg-[var(--bg-color)] text-[var(--text-color)] p-2 rounded mb-4 outline-none focus:border-[var(--accent-color)]" 
+              value={uploadSourceName} 
+              onChange={e => setUploadSourceName(e.target.value)} 
+            />
+            <label className="flex items-center gap-2 mb-6 cursor-pointer text-sm">
+              <input 
+                type="checkbox" 
+                checked={isFlashcardUpload}
+                onChange={e => { setIsFlashcardUpload(e.target.checked); }}
+              />
+              Upload as Flashcards (separated by ;)
+            </label>
             <div className="flex justify-end gap-3">
               <button 
                 onClick={() => setPendingFile(null)} 
@@ -908,45 +1502,81 @@ export default function App() {
           <div className="bg-[var(--card-bg)] rounded-xl shadow-xl p-6 max-w-md w-full border border-[var(--border-color)] flex flex-col max-h-[90vh]">
             <h3 className="text-xl font-bold mb-4">Generate Random Quiz</h3>
             
-            <label className="block text-sm font-semibold mb-2">Lectures to Include</label>
+            <label className="block text-sm font-semibold mb-2">Sources to Include</label>
             <div className="border border-[var(--border-color)] rounded p-2 mb-4 overflow-y-auto min-h-[100px] max-h-[250px] flex flex-col gap-1">
               <label className="flex items-center gap-2 text-sm p-1 hover:bg-[var(--bg-color)] rounded cursor-pointer">
                 <input 
                   type="checkbox" 
-                  checked={quizLectures.length === lectures.length && lectures.length > 0}
+                  checked={quizSources.length === lectures.reduce((acc, l) => acc + l.sources.length, 0) && lectures.length > 0}
                   onChange={(e) => {
-                    if (e.target.checked) setQuizLectures(lectures.map(l => l[0]));
-                    else setQuizLectures([]);
+                    if (e.target.checked) {
+                      const all: string[] = [];
+                      lectures.forEach(l => l.sources.forEach(s => all.push(`${l.name}:::${s.sourceName}`)));
+                      setQuizSources(all);
+                    } else {
+                      setQuizSources([]);
+                    }
                   }}
                 />
                 <span className="font-bold">Select All</span>
               </label>
-              {lectures.map(([name, count]) => (
-                <label key={name} className="flex items-center gap-2 text-sm p-1 hover:bg-[var(--bg-color)] rounded cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    checked={quizLectures.includes(name)}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setQuizLectures(prev => checked ? [...prev, name] : prev.filter(l => l !== name));
-                    }}
-                  />
-                  <span className="truncate">{name} <span className="text-[var(--text-muted)] text-xs">({count})</span></span>
-                </label>
-              ))}
+              {lectures.map((l) => {
+                const allSourcesForLecture = l.sources.map(s => `${l.name}:::${s.sourceName}`);
+                const isAllSelected = allSourcesForLecture.every(s => quizSources.includes(s));
+                const isSomeSelected = allSourcesForLecture.some(s => quizSources.includes(s));
+                
+                return (
+                  <div key={l.name} className="flex flex-col gap-1 mb-2">
+                    <label className="flex items-center gap-2 text-sm p-1 hover:bg-[var(--bg-color)] rounded cursor-pointer font-bold border-t border-[var(--border-color)] pt-2 mt-1">
+                      <input 
+                        type="checkbox" 
+                        checked={isAllSelected && allSourcesForLecture.length > 0}
+                        ref={input => {
+                          if (input) input.indeterminate = isSomeSelected && !isAllSelected;
+                        }}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          if (checked) {
+                            setQuizSources(prev => Array.from(new Set([...prev, ...allSourcesForLecture])));
+                          } else {
+                            setQuizSources(prev => prev.filter(s => !allSourcesForLecture.includes(s)));
+                          }
+                        }}
+                      />
+                      <span className="truncate">{l.name} <span className="text-[var(--text-muted)] text-xs">({l.totalCount})</span></span>
+                    </label>
+                    {l.sources.map(src => {
+                      const srcKey = `${l.name}:::${src.sourceName}`;
+                      return (
+                        <label key={srcKey} className="flex items-center gap-2 text-sm p-1 ml-6 hover:bg-[var(--bg-color)] rounded cursor-pointer">
+                          <input 
+                            type="checkbox" 
+                            checked={quizSources.includes(srcKey)}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setQuizSources(prev => checked ? [...prev, srcKey] : prev.filter(s => s !== srcKey));
+                            }}
+                          />
+                          <span className="truncate">{src.sourceName} <span className="text-[var(--text-muted)] text-xs">({src.count})</span></span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
 
             <label className="block text-sm font-semibold mb-1">Number of Questions</label>
             <input 
               type="number" 
               min="1"
-              max={allQuestions.filter(q => quizLectures.includes(q.lectureName)).length || 1}
+              max={allQuestions.filter(q => quizSources.includes(`${q.lectureName}:::${q.source || 'Default'}`)).length || 1}
               className="w-full border border-[var(--border-color)] bg-[var(--bg-color)] text-[var(--text-color)] p-2 rounded mb-6 outline-none focus:border-[var(--accent-color)]" 
               value={quizCount} 
               onChange={e => setQuizCount(parseInt(e.target.value) || 10)} 
             />
             <div className="text-xs text-[var(--text-muted)] mt-[-16px] mb-4">
-              Available questions: {allQuestions.filter(q => quizLectures.includes(q.lectureName)).length}
+              Available questions: {allQuestions.filter(q => quizSources.includes(`${q.lectureName}:::${q.source || 'Default'}`)).length}
             </div>
 
             <div className="flex justify-end gap-3 mt-auto">
@@ -958,25 +1588,102 @@ export default function App() {
                </button>
                <button 
                  onClick={() => {
-                   const source = allQuestions.filter(q => quizLectures.includes(q.lectureName));
-                   if (source.length === 0) return;
+                   const sourceQs = allQuestions.filter(q => quizSources.includes(`${q.lectureName}:::${q.source || 'Default'}`));
+                   if (sourceQs.length === 0) return;
                    // Fisher-Yates shuffle
-                   const shuffled = [...source];
+                   const shuffled = [...sourceQs];
                    for(let i = shuffled.length - 1; i > 0; i--) {
                       const j = Math.floor(Math.random() * (i + 1));
                       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
                    }
-                   setQuizQuestions(shuffled.slice(0, Math.min(quizCount, source.length)));
+                   setQuizQuestions(shuffled.slice(0, Math.min(quizCount, sourceQs.length)));
                    setIsLibraryView(false);
                    setCurrentLecture(null);
+                   setCurrentSource(null);
                    setShowQuizModal(false);
                  }} 
                  className="px-4 py-2 text-sm bg-[var(--accent-color)] text-white rounded hover:bg-[var(--accent-hover)] transition-colors disabled:opacity-50"
-                 disabled={quizLectures.length === 0}
+                 disabled={quizSources.length === 0}
                >
                  Generate
                </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Progress Modal */}
+      {showProgressModal && (
+        <div className="fixed inset-0 bg-black/50 flex flex-col items-center justify-center z-[100] p-4 text-[var(--text-color)]">
+          <div className="bg-[var(--card-bg)] rounded-xl shadow-xl p-6 max-w-md w-full border border-[var(--border-color)]">
+            <div className="flex justify-between items-center mb-6">
+              <h3 className="text-xl font-bold flex items-center gap-2">
+                📈 Learning Progress
+              </h3>
+              <button 
+                onClick={() => setShowProgressModal(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-color)]"
+              >
+                ✕
+              </button>
+            </div>
+            
+            <div className="grid grid-cols-2 gap-4 mb-6">
+              <div className="bg-[var(--bg-color)] p-4 rounded-lg border border-[var(--border-color)] text-center">
+                <div className="text-3xl font-bold mb-1">{progressStats.solved}</div>
+                <div className="text-sm text-[var(--text-muted)]">Questions Solved</div>
+              </div>
+              <div className="bg-[var(--bg-color)] p-4 rounded-lg border border-[var(--border-color)] text-center flex flex-col justify-center">
+                <div className="text-sm font-bold text-green-600 mb-1">
+                  ✅ {progressStats.correct} Correct
+                </div>
+                <div className="text-sm font-bold text-red-600">
+                  ❌ {progressStats.wrong} Wrong
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-between items-center mb-4">
+              <div className="text-sm font-semibold">
+                Accuracy: {progressStats.solved > 0 ? Math.round((progressStats.correct / progressStats.solved) * 100) : 0}%
+              </div>
+              <div className="text-sm text-[var(--text-muted)]">
+                {allQuestions.length - progressStats.solved} Remaining
+              </div>
+            </div>
+
+            {progressStats.wrong > 0 && (
+              <div className="mt-8 border-t border-[var(--border-color)] pt-6">
+                <h4 className="font-bold mb-2">Mastery Training</h4>
+                <p className="text-sm text-[var(--text-muted)] mb-4">
+                  You have {progressStats.wrong} tricky questions to master. Retrain them to reach 100% accuracy.
+                </p>
+                <button 
+                  onClick={() => {
+                    // Clear previous answers for these wrong questions
+                    const newAnswers = { ...selectedAnswers };
+                    progressStats.wrongQs.forEach(q => {
+                      delete newAnswers[q.id];
+                    });
+                    setSelectedAnswers(newAnswers);
+
+                    // Shuffle wrong questions and start a quiz with them
+                    const shuffled = [...progressStats.wrongQs];
+                    for(let i = shuffled.length - 1; i > 0; i--) {
+                       const j = Math.floor(Math.random() * (i + 1));
+                       [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+                    }
+                    setQuizQuestions(shuffled);
+                    setIsLibraryView(false);
+                    setCurrentLecture(null);
+                    setShowProgressModal(false);
+                  }} 
+                  className="w-full px-4 py-2 text-sm bg-indigo-600 text-white rounded font-bold hover:bg-indigo-700 transition-colors"
+                >
+                  🚀 Retrain Wrong Questions
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
